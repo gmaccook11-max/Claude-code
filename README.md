@@ -30,6 +30,10 @@ Most school sites block a web page from reading their calendar link directly, so
 
 Calendar links carry assignments and due dates only. For grades, use "Scan a screenshot" on the Grades tab: take a screenshot of your grades page and the app reads the class names and percentages for you to confirm. The reading happens on the device (files in `public/ocr/`), so screenshots are never uploaded. Assignments and grades can also be typed in, one per line, with "Type several".
 
+## Team emails and texts
+
+On the Plan tab, "Paste an email or text" or "Scan a screenshot" reads a team or school message (for example a daily Blast email) and finds the practices, games and events in it, with dates, times and places (`public/events.js`). You check the list, then RE-Mind reminds you before each one (1 hour by default, changeable in Settings). A message saying something is cancelled removes the matching event. Messages are read on the device and never uploaded.
+
 ## Put it on a phone
 
 Deploy to Cloudflare Workers as above (or host `public/` on any HTTPS static host), open the link, and choose "Add to Home Screen". All data stays on the device.

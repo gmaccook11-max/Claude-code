@@ -100,7 +100,7 @@ const KEY = 'remind.v1';
 const DEFAULTS = {
   daily: [], dailyLog: {}, tasks: [], assignments: [], classes: [], feeds: [], sent: {}, acked: {}, planned: {}, push: { device: '' },
   profile: { done: false, goals: [], goalText: '', why: '', obstacles: [], gradeGoal: null, tone: 'encouraging' },
-  settings: { name: '', notif: false, morning: '07:30', evening: '20:00', nagMins: 30, motivate: true, callouts: true }
+  settings: { name: '', notif: false, morning: '07:30', evening: '20:00', nagMins: 30, motivate: true, callouts: true, eventLead: 60 }
 };
 let S = load();
 let tab = 'today';
@@ -224,7 +224,21 @@ function assignmentRow(a) {
     <span class="meta ${miss ? 'bad' : ''}">${a.course ? esc(a.course) + ' · ' : ''}${meta}</span></div>
     <button class="more" data-act="edit-assignment" data-id="${a.id}" aria-label="Edit ${esc(a.title)}">⋯</button></li>`;
 }
+// Events come from emails and texts: tasks with a lead time, shown with their time and place.
+const isEvent = t => t.source === 'email';
+const evAt = t => atTime(t.date, t.time || '23:59');
+const evOver = t => new Date() - atTime(t.date, t.end || t.time || '23:59') > (t.time ? 3 * HOUR : 0);
+const LEADS = [[15, '15 minutes'], [30, '30 minutes'], [60, '1 hour'], [120, '2 hours'], [1440, 'the day before']];
+const leadText = m => (LEADS.find(l => l[0] === +m) || [0, `${m} minutes`])[1];
+function eventRow(t) {
+  const span = t.time ? `${fmtTime(t.time)}${t.end ? '–' + fmtTime(t.end) : ''}` : 'All day';
+  return `<li class="row ${t.done ? 'done' : ''}">
+    <button class="check ${t.done ? 'on' : ''}" data-act="toggle-task" data-id="${t.id}" aria-label="Mark ${esc(t.title)} done"></button>
+    <div class="body"><span class="title">${esc(t.title)}</span><span class="meta">${fmtDay(t.date)}, ${span}${t.where ? ' · ' + esc(t.where) : ''}</span></div>
+    <button class="more" data-act="edit-task" data-id="${t.id}" aria-label="Edit ${esc(t.title)}">⋯</button></li>`;
+}
 function taskRow(t) {
+  if (isEvent(t)) return eventRow(t);
   const overdue = !t.done && t.date && (t.time ? atTime(t.date, t.time) < new Date() : t.date < ymd());
   const when = t.date ? `${fmtDay(t.date)}${t.time ? ', ' + fmtTime(t.time) : ''}` : 'No date';
   return `<li class="row ${t.done ? 'done' : ''}">
@@ -241,7 +255,7 @@ const views = {
     const y = dayStats(ymd(addDays(new Date(), -1)));
     const miss = missing();
     const soon = upcoming().filter(a => new Date(a.due) - new Date() < 48 * 3600e3);
-    const todays = S.tasks.filter(t => !t.done && t.date && t.date <= day);
+    const todays = S.tasks.filter(t => !t.done && t.date && (isEvent(t) ? t.date === day && !evOver(t) : t.date <= day)).sort((a, b) => (a.time || '99').localeCompare(b.time || '99'));
     const hello = new Date().getHours() < 12 ? 'Good morning' : new Date().getHours() < 18 ? 'Good afternoon' : 'Good evening';
     const name = S.settings.name ? ', ' + esc(S.settings.name) : '';
     const status = !st.total ? 'Add the things you must do every day.'
@@ -269,9 +283,14 @@ const views = {
   },
 
   plan() {
-    const open = S.tasks.filter(t => !t.done).sort((a, b) => ((a.date || '9') + (a.time || '')).localeCompare((b.date || '9') + (b.time || '')));
-    const done = S.tasks.filter(t => t.done).sort((a, b) => (b.doneAt || '').localeCompare(a.doneAt || '')).slice(0, 15);
-    return `<section class="card"><div class="card-head"><h2>My checklist</h2><button class="btn small primary" data-act="add-task">+ Add</button></div>
+    const events = S.tasks.filter(t => isEvent(t) && !t.done && !evOver(t)).sort((a, b) => (a.date + (a.time || '99')).localeCompare(b.date + (b.time || '99')));
+    const fromEmail = `<section class="card"><div class="card-head"><h2>From emails and texts</h2></div>
+      <p class="sub">Paste a team or school email or text, or scan a screenshot of one. RE-Mind finds the practices, games and events in it and reminds you ${leadText(S.settings.eventLead)} before each one.</p>
+      <div class="btn-row"><button class="btn primary" data-act="paste-email">Paste an email or text</button><button class="btn" data-act="scan-email">Scan a screenshot</button></div></section>
+      <section class="card"><h2>Upcoming events</h2>${events.length ? `<ul class="list">${events.map(eventRow).join('')}</ul>` : '<p class="empty">No upcoming events yet.</p>'}</section>`;
+    const open = S.tasks.filter(t => !t.done && !isEvent(t)).sort((a, b) => ((a.date || '9') + (a.time || '')).localeCompare((b.date || '9') + (b.time || '')));
+    const done = S.tasks.filter(t => t.done && !isEvent(t)).sort((a, b) => (b.doneAt || '').localeCompare(a.doneAt || '')).slice(0, 15);
+    return fromEmail + `<section class="card"><div class="card-head"><h2>My checklist</h2><button class="btn small primary" data-act="add-task">+ Add</button></div>
       <p class="sub">Things you need to schedule. Give one a date and time and RE-Mind will remind you.</p>
       ${open.length ? `<ul class="list">${open.map(taskRow).join('')}</ul>` : '<p class="empty">Your list is clear.</p>'}</section>
       ${done.length ? `<section class="card"><div class="card-head"><h2>Done</h2><button class="btn small" data-act="clear-done">Clear</button></div><ul class="list">${done.map(taskRow).join('')}</ul></section>` : ''}`;
@@ -362,6 +381,8 @@ const views = {
         <div style="margin-top:10px">
         <label class="setting">Morning briefing<input type="time" data-set="morning" value="${st.morning}"></label>
         <label class="setting">Evening check-in<input type="time" data-set="evening" value="${st.evening}"></label>
+        <label class="setting">Remind me before events<select data-set="eventLead">
+          ${LEADS.map(([v, l]) => `<option value="${v}" ${+st.eventLead === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
         <label class="setting">Keep nagging until done<select data-set="nagMins">
           ${[[0, 'Once only'], [15, 'Every 15 min'], [30, 'Every 30 min'], [60, 'Every hour']].map(([v, l]) => `<option value="${v}" ${+st.nagMins === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
         <label class="setting">Motivational messages<input type="checkbox" data-set="motivate" ${st.motivate ? 'checked' : ''}></label>
@@ -432,7 +453,22 @@ function dailySheet(item) {
     onDelete: item && (() => { S.daily = S.daily.filter(i => i !== item); })
   });
 }
+function eventSheet(t) {
+  openSheet({
+    title: 'Edit event',
+    fields: [
+      { name: 'title', label: 'Event', value: t.title, required: true },
+      { name: 'date', label: 'Date', type: 'date', value: t.date, required: true },
+      { name: 'time', label: 'Starts (optional)', type: 'time', value: t.time },
+      { name: 'end', label: 'Ends (optional)', type: 'time', value: t.end },
+      { name: 'where', label: 'Where (optional)', value: t.where }
+    ],
+    onSave: d => Object.assign(t, d),
+    onDelete: () => { S.tasks = S.tasks.filter(x => x !== t); }
+  });
+}
 function taskSheet(t, today) {
+  if (t && isEvent(t)) return eventSheet(t);
   openSheet({
     title: t ? 'Edit item' : 'New checklist item',
     fields: [
@@ -733,6 +769,8 @@ const actions = {
   'ack-callout': el => { S.acked[el.dataset.key] = Date.now(); toast(S.profile.tone === 'tough' ? 'Good. Prove it.' : 'Good. Go handle it.'); },
   'edit-profile': () => startOnboarding(),
   'scan-grades': () => $('#grade-shots').click(),
+  'paste-email': () => pasteEmailSheet(),
+  'scan-email': () => $('#email-shots').click(),
   'edit-class': el => classSheet(byId(S.classes, el.dataset.id)),
   'seg': el => { schoolSeg = el.dataset.seg; },
   'go-school': () => { tab = 'school'; schoolSeg = 'assignments'; },
@@ -807,7 +845,7 @@ document.addEventListener('click', async e => {
 document.addEventListener('change', e => {
   const k = e.target.dataset.set;
   if (!k) return;
-  S.settings[k] = e.target.type === 'checkbox' ? e.target.checked : k === 'nagMins' ? +e.target.value : e.target.value.trim();
+  S.settings[k] = e.target.type === 'checkbox' ? e.target.checked : k === 'nagMins' || k === 'eventLead' ? +e.target.value : e.target.value.trim();
   save(); tick();
 });
 
@@ -937,7 +975,8 @@ function tick() {
 
   if (within(atTime(day, st.morning), now, 3 * HOUR)) {
     const due = upcoming().filter(a => a.due.slice(0, 10) === day).length;
-    const parts = [s.total && `${s.total} on your daily checklist`, due && `${due} assignment${due > 1 ? 's' : ''} due today`, miss.length && `${miss.length} missing`].filter(Boolean);
+    const evs = S.tasks.filter(t => isEvent(t) && !t.done && t.date === day).sort((a, b) => (a.time || '99').localeCompare(b.time || '99'));
+    const parts = [s.total && `${s.total} on your daily checklist`, due && `${due} assignment${due > 1 ? 's' : ''} due today`, miss.length && `${miss.length} missing`, evs.length && `Today: ${evs.map(t => t.title + (t.time ? ' ' + fmtTime(t.time) : '')).join(', ')}`].filter(Boolean);
     remind(`morning|${day}`, S.settings.name ? `Good morning, ${S.settings.name}` : 'Good morning from RE-Mind', parts.length ? parts.join(', ') + '.' : 'A clear day. Plan something worth doing.');
   }
   for (const i of s.left) if (i.time && within(atTime(day, i.time), now)) remind(`daily|${i.id}|${day}`, i.title, 'Time to tick this off your daily checklist.');
@@ -947,7 +986,11 @@ function tick() {
     const slot = st.nagMins ? Math.floor((now - eve) / (st.nagMins * 60e3)) : 0;
     remind(`evening|${day}|${slot}`, `${s.left.length} thing${s.left.length > 1 ? 's' : ''} still not done today`, s.left.map(i => i.title).join(', ') + '.');
   }
-  for (const t of S.tasks) if (!t.done && t.date && t.time && within(atTime(t.date, t.time), now)) remind(`task|${t.id}|${t.date}|${t.time}`, t.title, 'You scheduled this for now.');
+  for (const t of S.tasks) if (!t.done && t.date && t.time && !isEvent(t) && within(atTime(t.date, t.time), now)) remind(`task|${t.id}|${t.date}|${t.time}`, t.title, 'You scheduled this for now.');
+  for (const t of S.tasks) if (!t.done && isEvent(t) && t.time) {
+    const lead = +S.settings.eventLead || 60, at = new Date(evAt(t) - lead * 60e3);
+    if (within(at, now) && now < evAt(t)) remind(`ev|${t.id}|${t.date}|${t.time}|${lead}`, `${t.title} at ${fmtTime(t.time)}`, `${lead >= 1440 ? 'Tomorrow' : 'Starts in ' + leadText(lead)}${t.where ? ' at ' + t.where : ''}.`);
+  }
 
   for (const a of upcoming()) {
     const left = new Date(a.due) - now;
@@ -962,6 +1005,75 @@ function tick() {
   for (const k in S.acked) if (S.acked[k] < old - 76 * 24 * HOUR) delete S.acked[k];
   if (Object.keys(S.sent).length !== before) save();
 }
+
+/* ---------- events from emails and texts ---------- */
+function pasteEmailSheet() {
+  let found = null;
+  openSheet({
+    title: 'Paste an email or text',
+    fields: [{ name: 'lines', label: 'Copy the whole message (in Mail or Messages, press and hold, then Copy) and paste it here', type: 'textarea', placeholder: 'Monday 12/7: Practice 3:30-5:30 in the Main Gym\nWednesday: Game vs Central at 7:00, bus leaves 4:15' }],
+    help: () => 'Include the date line at the top if there is one, so words like "tomorrow" are read correctly.',
+    onSave: d => { found = extractEvents(d.lines); },
+    after: () => found.length ? reviewEventsSheet(found) : alert('No dates and times were found in that message.\n\nRE-Mind looks for things like "Practice Monday 3:30-5:30" or "Game 12/9 at 7pm".')
+  });
+}
+function reviewEventsSheet(found) {
+  let added = 0, removed = 0;
+  const row = (e, i) => `<div class="ev-row ${e.cancelled ? 'cancel' : ''}">
+    <label class="ev-pick"><input type="checkbox" name="c${i}" checked aria-label="Include ${esc(e.title)}"></label>
+    <div class="ev-fields">
+      ${e.cancelled ? '<span class="badge bad">Cancelled</span>' : ''}
+      <input name="t${i}" value="${esc(e.title)}" maxlength="60" aria-label="Event">
+      <div class="ev-when"><input type="date" name="d${i}" value="${e.date}" aria-label="Date"><input type="time" name="h${i}" value="${e.time}" aria-label="Time"></div>
+      ${e.guessed ? '<small>Check AM or PM, the message did not say.</small>' : ''}
+    </div></div>`;
+  openSheet({
+    title: `Found ${found.length} event${found.length > 1 ? 's' : ''}`,
+    fields: [],
+    html: found.map(row).join(''),
+    help: () => `Untick anything you do not want. You will be reminded ${leadText(S.settings.eventLead)} before each one; change that in Settings. Cancelled items remove a matching event you already have.`,
+    onSave: d => {
+      found.forEach((e, i) => {
+        if (!d['c' + i]) return;
+        const ev = { ...e, title: (d['t' + i] || e.title).slice(0, 60), date: d['d' + i] || e.date, time: d['h' + i] || '' };
+        if (ev.time && e.end && e.end <= ev.time) ev.end = '';
+        const word = (ev.title.match(/[a-z]{4,}/gi) || []).map(w => w.toLowerCase()).filter(w => !/^(cancel+ed|postponed|practice is|today|tomorrow)$/.test(w));
+        if (e.cancelled) {
+          const before = S.tasks.length;
+          S.tasks = S.tasks.filter(t => !(isEvent(t) && t.date === ev.date && word.some(w => t.title.toLowerCase().includes(w))));
+          removed += before - S.tasks.length;
+          return;
+        }
+        const dup = S.tasks.find(t => isEvent(t) && t.date === ev.date && (t.time || '') === ev.time && t.title.toLowerCase() === ev.title.toLowerCase());
+        if (dup) return;
+        S.tasks.push({ id: uid(), source: 'email', done: false, title: ev.title, date: ev.date, time: ev.time, end: ev.end || '', where: ev.where || '' });
+        added++;
+      });
+    },
+    after: () => { tab = 'plan'; render(); toast([added && `Added ${added} event${added > 1 ? 's' : ''}`, removed && `removed ${removed} cancelled`].filter(Boolean).join(', ') || 'Nothing new to add'); }
+  });
+}
+$('#email-shots').addEventListener('change', async e => {
+  const files = [...e.target.files]; e.target.value = '';
+  if (!files.length) return;
+  const busy = $('#busy'), label = $('#busy-text');
+  busy.hidden = false;
+  try {
+    let text = '';
+    for (let i = 0; i < files.length; i++) {
+      const which = files.length > 1 ? ` ${i + 1} of ${files.length}` : '';
+      label.textContent = `Getting ready to read screenshot${which}…`;
+      text += '\n' + await readImageText(files[i], p => { label.textContent = `Reading screenshot${which}… ${Math.round(p * 100)}%`; });
+    }
+    busy.hidden = true;
+    const found = extractEvents(text);
+    if (found.length) reviewEventsSheet(found);
+    else alert('No dates and times were found in that screenshot.\n\nMake sure the part of the message with the days and times is in the picture.');
+  } catch (err) {
+    busy.hidden = true;
+    alert(navigator.onLine ? 'That picture could not be read. Try a different screenshot.' : 'The first scan needs an internet connection to download the reader. Try again when you are online.');
+  }
+});
 
 /* ---------- reminders while the app is closed ---------- */
 // The phone only runs this app's code while it is open, so the list of upcoming reminders
@@ -990,7 +1102,8 @@ function buildSchedule(days = 14) {
     const mAt = atTime(day, st.morning);
     const due = todo.filter(a => a.due.slice(0, 10) === day && new Date(a.due) > mAt).length;
     const missed = todo.filter(a => new Date(a.due) < mAt).length;
-    const parts = [total && `${total} on your daily checklist`, due && `${plural(due, 'assignment')} due today`, missed && `${missed} missing`].filter(Boolean);
+    const evs = S.tasks.filter(t => isEvent(t) && !t.done && t.date === day).sort((a, b) => (a.time || '99').localeCompare(b.time || '99'));
+    const parts = [total && `${total} on your daily checklist`, due && `${plural(due, 'assignment')} due today`, missed && `${missed} missing`, evs.length && `Today: ${evs.map(t => t.title + (t.time ? ' ' + fmtTime(t.time) : '')).join(', ')}`].filter(Boolean);
     add(`morning|${day}`, mAt, st.name ? `Good morning, ${st.name}` : 'Good morning from RE-Mind', parts.length ? parts.join(', ') + '.' : 'A clear day. Plan something worth doing.');
 
     for (const i of left) if (i.time) add(`daily|${i.id}|${day}`, atTime(day, i.time), i.title, 'Time to tick this off your daily checklist.');
@@ -1012,7 +1125,11 @@ function buildSchedule(days = 14) {
     }
   }
 
-  for (const t of S.tasks) if (!t.done && t.date && t.time) add(`task|${t.id}|${t.date}|${t.time}`, atTime(t.date, t.time), t.title, 'You scheduled this for now.');
+  for (const t of S.tasks) if (!t.done && t.date && t.time && !isEvent(t)) add(`task|${t.id}|${t.date}|${t.time}`, atTime(t.date, t.time), t.title, 'You scheduled this for now.');
+  for (const t of S.tasks) if (!t.done && isEvent(t) && t.time) {
+    const lead = +st.eventLead || 60;
+    add(`ev|${t.id}|${t.date}|${t.time}|${lead}`, +evAt(t) - lead * 60e3, `${t.title} at ${fmtTime(t.time)}`, `${lead >= 1440 ? 'Tomorrow' : 'Starts in ' + leadText(lead)}${t.where ? ' at ' + t.where : ''}.`);
+  }
 
   for (const a of todo) {
     const due = +new Date(a.due), course = a.course ? ' for ' + a.course : '';
