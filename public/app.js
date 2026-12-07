@@ -100,7 +100,7 @@ const KEY = 'remind.v1';
 const DEFAULTS = {
   daily: [], dailyLog: {}, tasks: [], assignments: [], classes: [], feeds: [], mail: { accounts: [], seen: {}, lastTry: 0 }, sent: {}, acked: {}, planned: {}, push: { device: '' },
   profile: { done: false, goals: [], goalText: '', why: '', obstacles: [], gradeGoal: null, tone: 'encouraging' },
-  settings: { name: '', notif: false, morning: '07:30', evening: '20:00', nagMins: 30, motivate: true, callouts: true, eventLead: 60, mailFrom: '' }
+  settings: { name: '', notif: false, morning: '07:30', evening: '20:00', nagMins: 30, motivate: true, callouts: true, eventLead: 60, mailFrom: '', mailAuto: true }
 };
 let S = load();
 let tab = 'today';
@@ -398,12 +398,13 @@ const views = {
         <button class="btn block" data-act="import-file">Import .ics file</button>
         <p class="sub" style="margin-top:10px">Calendar links carry assignments and due dates, not grades. Enter grades under School, Grades.</p></section>
       <section class="card"><h2>Email</h2>
-        <p class="sub">Connect your school Outlook email and RE-Mind checks it for practices, games and events each time you open the app. You choose what gets added. Add as many accounts as you like.</p>
+        <p class="sub">Connect your school Outlook email and RE-Mind RE-Mind reads new emails on its own whenever the app is open, finds practices, games and events, and adds them with reminders. Add as many accounts as you like.</p>
         ${S.mail.accounts.length ? `<ul class="list" style="margin-top:8px">${S.mail.accounts.map(a => `<li class="row"><div class="body"><span class="title">${esc(a.email)}</span>
           <span class="meta ${a.error ? 'bad' : ''}">${a.error ? esc(a.error) : a.lastCheck ? 'Last checked ' + fmtDue(localInput(new Date(a.lastCheck))) : 'Not checked yet'}</span></div>
           ${a.refresh ? '' : '<button class="btn small" data-act="connect-outlook">Sign in again</button>'}<button class="btn small danger" data-act="remove-mail" data-id="${a.id}">Remove</button></li>`).join('')}</ul>` : ''}
         <button class="btn block primary" data-act="connect-outlook">${S.mail.accounts.length ? 'Add another Outlook account' : 'Connect Outlook email'}</button>
         ${S.mail.accounts.length ? '<button class="btn block" data-act="check-mail">Check email now</button>' : ''}
+        <label class="setting">Add events without asking<input type="checkbox" data-set="mailAuto" ${st.mailAuto ? 'checked' : ''}></label>
         <label class="setting">Only emails from<input data-set="mailFrom" value="${esc(st.mailFrom)}" placeholder="e.g. blast, coach"></label>
         <p class="sub">Leave this empty to check every email. Gmail, iCloud and text messages: use "Paste an email or text" or "Scan a screenshot" on the Plan tab.</p></section>
       <section class="card"><h2>Your data</h2><p class="sub">Everything is stored only on this device.</p>
@@ -1030,6 +1031,24 @@ function pasteEmailSheet() {
     after: () => found.length ? reviewEventsSheet(found) : alert('No dates and times were found in that message.\n\nRE-Mind looks for things like "Practice Monday 3:30-5:30" or "Game 12/9 at 7pm".')
   });
 }
+// Saves events, skipping ones already saved; a cancelled one removes the matching event that day.
+function applyEvents(list) {
+  let added = 0, removed = 0;
+  for (const ev of list) {
+    const word = (ev.title.match(/[a-z]{4,}/gi) || []).map(w => w.toLowerCase()).filter(w => !/^(cancel+ed|postponed|today|tomorrow)$/.test(w));
+    if (ev.cancelled) {
+      const before = S.tasks.length;
+      S.tasks = S.tasks.filter(t => !(isEvent(t) && t.date === ev.date && word.some(w => t.title.toLowerCase().includes(w))));
+      removed += before - S.tasks.length;
+      continue;
+    }
+    if (S.tasks.some(t => isEvent(t) && t.date === ev.date && (t.time || '') === (ev.time || '') && t.title.toLowerCase() === ev.title.toLowerCase())) continue;
+    S.tasks.push({ id: uid(), source: 'email', done: false, title: ev.title, date: ev.date, time: ev.time || '', end: ev.end || '', where: ev.where || '' });
+    added++;
+  }
+  return { added, removed };
+}
+const addedText = (added, removed, from = '') => [added && `Added ${added} event${added > 1 ? 's' : ''}${from}`, removed && `removed ${removed} cancelled`].filter(Boolean).join(', ');
 function reviewEventsSheet(found, heading) {
   let added = 0, removed = 0;
   const row = (e, i) => `<div class="ev-row ${e.cancelled ? 'cancel' : ''}">
@@ -1046,24 +1065,16 @@ function reviewEventsSheet(found, heading) {
     html: found.map(row).join(''),
     help: () => `Untick anything you do not want. You will be reminded ${leadText(S.settings.eventLead)} before each one; change that in Settings. Cancelled items remove a matching event you already have.`,
     onSave: d => {
+      const picked = [];
       found.forEach((e, i) => {
         if (!d['c' + i]) return;
         const ev = { ...e, title: (d['t' + i] || e.title).slice(0, 60), date: d['d' + i] || e.date, time: d['h' + i] || '' };
         if (ev.time && e.end && e.end <= ev.time) ev.end = '';
-        const word = (ev.title.match(/[a-z]{4,}/gi) || []).map(w => w.toLowerCase()).filter(w => !/^(cancel+ed|postponed|practice is|today|tomorrow)$/.test(w));
-        if (e.cancelled) {
-          const before = S.tasks.length;
-          S.tasks = S.tasks.filter(t => !(isEvent(t) && t.date === ev.date && word.some(w => t.title.toLowerCase().includes(w))));
-          removed += before - S.tasks.length;
-          return;
-        }
-        const dup = S.tasks.find(t => isEvent(t) && t.date === ev.date && (t.time || '') === ev.time && t.title.toLowerCase() === ev.title.toLowerCase());
-        if (dup) return;
-        S.tasks.push({ id: uid(), source: 'email', done: false, title: ev.title, date: ev.date, time: ev.time, end: ev.end || '', where: ev.where || '' });
-        added++;
+        picked.push(ev);
       });
+      ({ added, removed } = applyEvents(picked));
     },
-    after: () => { tab = 'plan'; render(); toast([added && `Added ${added} event${added > 1 ? 's' : ''}`, removed && `removed ${removed} cancelled`].filter(Boolean).join(', ') || 'Nothing new to add'); }
+    after: () => { tab = 'plan'; render(); toast(addedText(added, removed) || 'Nothing new to add'); }
   });
 }
 $('#email-shots').addEventListener('change', async e => {
@@ -1198,7 +1209,11 @@ async function checkMail(manual) {
   for (const e of found) { const k = evKey(e) + (e.cancelled ? '|x' : ''); if (!have.has(k)) { have.add(k); fresh.push(e); } }
   const keep = fresh.filter(e => !e.cancelled || S.tasks.some(t => isEvent(t) && t.date === e.date));
   save(); if (tab === 'settings' && !$('#sheet').open) render();
-  if (keep.length) { mailPending = (mailPending || []).concat(keep); showMailPending(); }
+  if (keep.length && S.settings.mailAuto) {
+    const { added, removed } = applyEvents(keep);
+    save(); render(); tick();
+    if (added || removed) toast(addedText(added, removed, ' from your email'));
+  } else if (keep.length) { mailPending = (mailPending || []).concat(keep); showMailPending(); }
   else if (manual) toast(S.mail.accounts.some(a => a.error) ? 'Some accounts could not be checked' : 'No new events in your email');
 }
 function showMailPending() {

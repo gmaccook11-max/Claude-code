@@ -1,4 +1,4 @@
-const CACHE = 're-mind-v5';
+const CACHE = 're-mind-v6';
 const SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'events.js', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-180.png'];
 
 self.addEventListener('install', e => {
