@@ -34,6 +34,8 @@ Calendar links carry assignments and due dates only. For grades, use "Scan a scr
 
 On the Plan tab, "Paste an email or text" or "Scan a screenshot" reads a team or school message (for example a daily Blast email) and finds the practices, games and events in it, with dates, times and places (`public/events.js`). You check the list, then RE-Mind reminds you before each one (1 hour by default, changeable in Settings). A message saying something is cancelled removes the matching event. Messages are read on the device and never uploaded.
 
+Settings, Email, "Connect Outlook email" signs in to one or more Outlook or Microsoft 365 accounts (Microsoft sign-in with PKCE, read-only `Mail.Read`) and checks new emails each time the app opens, optionally only from senders such as "blast". Found events are shown for review before they are added. It needs an app registration in Microsoft Entra: put its Application (client) ID in `MS_CLIENT_ID` in `public/app.js`, and add the redirect URIs `https://appp.gmaccook11.workers.dev/` (Single-page application) and `msauth.com.gmaccook11.remind://auth` (Mobile and desktop applications).
+
 ## Put it on a phone
 
 Deploy to Cloudflare Workers as above (or host `public/` on any HTTPS static host), open the link, and choose "Add to Home Screen". All data stays on the device.

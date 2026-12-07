@@ -98,9 +98,9 @@ const PROVIDERS = {
 /* ---------- state ---------- */
 const KEY = 'remind.v1';
 const DEFAULTS = {
-  daily: [], dailyLog: {}, tasks: [], assignments: [], classes: [], feeds: [], sent: {}, acked: {}, planned: {}, push: { device: '' },
+  daily: [], dailyLog: {}, tasks: [], assignments: [], classes: [], feeds: [], mail: { accounts: [], seen: {}, lastTry: 0 }, sent: {}, acked: {}, planned: {}, push: { device: '' },
   profile: { done: false, goals: [], goalText: '', why: '', obstacles: [], gradeGoal: null, tone: 'encouraging' },
-  settings: { name: '', notif: false, morning: '07:30', evening: '20:00', nagMins: 30, motivate: true, callouts: true, eventLead: 60 }
+  settings: { name: '', notif: false, morning: '07:30', evening: '20:00', nagMins: 30, motivate: true, callouts: true, eventLead: 60, mailFrom: '' }
 };
 let S = load();
 let tab = 'today';
@@ -113,6 +113,7 @@ function load() {
   s.settings = { ...DEFAULTS.settings, ...(saved.settings || {}) };
   s.profile = { ...DEFAULTS.profile, ...(saved.profile || {}) };
   s.push = { ...DEFAULTS.push, ...(saved.push || {}) };
+  s.mail = { ...structuredClone(DEFAULTS.mail), ...(saved.mail || {}) };
   return s;
 }
 function persist() {
@@ -396,6 +397,15 @@ const views = {
         ${S.feeds.length ? '<button class="btn block" data-act="sync">Sync now</button>' : ''}
         <button class="btn block" data-act="import-file">Import .ics file</button>
         <p class="sub" style="margin-top:10px">Calendar links carry assignments and due dates, not grades. Enter grades under School, Grades.</p></section>
+      <section class="card"><h2>Email</h2>
+        <p class="sub">Connect your school Outlook email and RE-Mind checks it for practices, games and events each time you open the app. You choose what gets added. Add as many accounts as you like.</p>
+        ${S.mail.accounts.length ? `<ul class="list" style="margin-top:8px">${S.mail.accounts.map(a => `<li class="row"><div class="body"><span class="title">${esc(a.email)}</span>
+          <span class="meta ${a.error ? 'bad' : ''}">${a.error ? esc(a.error) : a.lastCheck ? 'Last checked ' + fmtDue(localInput(new Date(a.lastCheck))) : 'Not checked yet'}</span></div>
+          ${a.refresh ? '' : '<button class="btn small" data-act="connect-outlook">Sign in again</button>'}<button class="btn small danger" data-act="remove-mail" data-id="${a.id}">Remove</button></li>`).join('')}</ul>` : ''}
+        <button class="btn block primary" data-act="connect-outlook">${S.mail.accounts.length ? 'Add another Outlook account' : 'Connect Outlook email'}</button>
+        ${S.mail.accounts.length ? '<button class="btn block" data-act="check-mail">Check email now</button>' : ''}
+        <label class="setting">Only emails from<input data-set="mailFrom" value="${esc(st.mailFrom)}" placeholder="e.g. blast, coach"></label>
+        <p class="sub">Leave this empty to check every email. Gmail, iCloud and text messages: use "Paste an email or text" or "Scan a screenshot" on the Plan tab.</p></section>
       <section class="card"><h2>Your data</h2><p class="sub">Everything is stored only on this device.</p>
         <div class="btn-row"><button class="btn" data-act="export">Export backup</button><button class="btn danger" data-act="reset">Erase everything</button></div>
         <p class="sub" style="margin-top:10px"><a href="${API}privacy.html" target="_blank" rel="noopener">Privacy policy</a></p></section>`;
@@ -770,6 +780,9 @@ const actions = {
   'edit-profile': () => startOnboarding(),
   'scan-grades': () => $('#grade-shots').click(),
   'paste-email': () => pasteEmailSheet(),
+  'connect-outlook': () => connectOutlook(),
+  'check-mail': () => checkMail(true),
+  'remove-mail': el => { const a = S.mail.accounts.find(x => x.id === el.dataset.id); if (a && confirm(`Stop checking ${a.email}?`)) { S.mail.accounts = S.mail.accounts.filter(x => x !== a); delete msTokens[a.id]; } },
   'scan-email': () => $('#email-shots').click(),
   'edit-class': el => classSheet(byId(S.classes, el.dataset.id)),
   'seg': el => { schoolSeg = el.dataset.seg; },
@@ -1017,7 +1030,7 @@ function pasteEmailSheet() {
     after: () => found.length ? reviewEventsSheet(found) : alert('No dates and times were found in that message.\n\nRE-Mind looks for things like "Practice Monday 3:30-5:30" or "Game 12/9 at 7pm".')
   });
 }
-function reviewEventsSheet(found) {
+function reviewEventsSheet(found, heading) {
   let added = 0, removed = 0;
   const row = (e, i) => `<div class="ev-row ${e.cancelled ? 'cancel' : ''}">
     <label class="ev-pick"><input type="checkbox" name="c${i}" checked aria-label="Include ${esc(e.title)}"></label>
@@ -1028,7 +1041,7 @@ function reviewEventsSheet(found) {
       ${e.guessed ? '<small>Check AM or PM, the message did not say.</small>' : ''}
     </div></div>`;
   openSheet({
-    title: `Found ${found.length} event${found.length > 1 ? 's' : ''}`,
+    title: heading || `Found ${found.length} event${found.length > 1 ? 's' : ''}`,
     fields: [],
     html: found.map(row).join(''),
     help: () => `Untick anything you do not want. You will be reminded ${leadText(S.settings.eventLead)} before each one; change that in Settings. Cancelled items remove a matching event you already have.`,
@@ -1074,6 +1087,126 @@ $('#email-shots').addEventListener('change', async e => {
     alert(navigator.onLine ? 'That picture could not be read. Try a different screenshot.' : 'The first scan needs an internet connection to download the reader. Try again when you are online.');
   }
 });
+
+/* ---------- Outlook email ---------- */
+// Signs in with Microsoft (OAuth with PKCE, so RE-Mind never sees a password) and reads recent
+// emails through Microsoft Graph. The sign-in key stays on this device and emails are read here.
+const MS_CLIENT_ID = '';    // "Application (client) ID" from the app registration in Microsoft Entra
+const MS_TENANT = 'common'; // or the school's "Directory (tenant) ID" if the app is registered for one school only
+const MS_SCOPES = 'openid profile offline_access User.Read Mail.Read';
+const MS_LOGIN = () => `https://login.microsoftonline.com/${MS_TENANT}/oauth2/v2.0/`;
+const MS_REDIRECT = NATIVE ? 'msauth.com.gmaccook11.remind://auth' : location.origin + location.pathname;
+const msTokens = {};
+let mailBusy = false, mailPending = null;
+const b64url = buf => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+
+async function connectOutlook() {
+  if (!MS_CLIENT_ID) return alert('Outlook sign-in is not switched on in this copy of RE-Mind yet.');
+  if (!navigator.onLine) return alert('Connect to the internet to sign in.');
+  const verifier = b64url(crypto.getRandomValues(new Uint8Array(32)));
+  const challenge = b64url(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)));
+  const state = b64url(crypto.getRandomValues(new Uint8Array(16)));
+  try { localStorage.setItem('remind.oauth', JSON.stringify({ verifier, state })); } catch (e) { return alert('Could not save on this device.'); }
+  const url = MS_LOGIN() + 'authorize?' + new URLSearchParams({
+    client_id: MS_CLIENT_ID, response_type: 'code', response_mode: 'query', redirect_uri: MS_REDIRECT,
+    scope: MS_SCOPES, state, code_challenge: challenge, code_challenge_method: 'S256', prompt: 'select_account'
+  });
+  if (NATIVE) await window.Capacitor.Plugins.Browser.open({ url });
+  else location.href = url;
+}
+
+function outlookError(msg = '') {
+  if (/AADSTS(65001|90094|90095|50105|53003)|admin|approv|consent/i.test(msg)) return 'Your school has to approve RE-Mind before it can read your school email.\n\nAsk your school\'s IT help desk to approve "RE-Mind" for Outlook. Until then, paste or screenshot team emails on the Plan tab.';
+  if (/AADSTS50020|AADSTS50194|does not exist/i.test(msg)) return 'That account cannot sign in to RE-Mind yet. Use your school Outlook account.';
+  return 'Signing in to Outlook did not work. Try again.\n\n' + msg.split('\n')[0].slice(0, 200);
+}
+
+async function msToken(params) {
+  const r = await fetch(MS_LOGIN() + 'token', {
+    method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ client_id: MS_CLIENT_ID, scope: MS_SCOPES, ...params }).toString()
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || !j.access_token) { const e = new Error(j.error_description || j.error || 'No answer from Microsoft'); e.code = j.error; throw e; }
+  return j;
+}
+
+async function finishOutlook(href) {
+  const p = new URL(href).searchParams;
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem('remind.oauth')); localStorage.removeItem('remind.oauth'); } catch (e) { /* nothing saved */ }
+  if (!saved || p.get('state') !== saved.state) return;
+  if (p.get('error')) { if (p.get('error') !== 'access_denied' || /AADSTS65004/.test(p.get('error_description'))) alert(outlookError(p.get('error_description') || p.get('error'))); return; }
+  try {
+    const tok = await msToken({ grant_type: 'authorization_code', code: p.get('code'), code_verifier: saved.verifier, redirect_uri: MS_REDIRECT });
+    const me = await (await fetch('https://graph.microsoft.com/v1.0/me?$select=mail,userPrincipalName', { headers: { Authorization: 'Bearer ' + tok.access_token } })).json();
+    const email = me.mail || me.userPrincipalName || 'Outlook account';
+    let acc = S.mail.accounts.find(a => a.email.toLowerCase() === email.toLowerCase());
+    if (!acc) S.mail.accounts.push(acc = { id: uid(), email, since: new Date(Date.now() - 3 * 864e5).toISOString() });
+    acc.refresh = tok.refresh_token || ''; acc.error = '';
+    msTokens[acc.id] = { token: tok.access_token, exp: Date.now() + ((tok.expires_in || 3600) - 120) * 1e3 };
+    save(); tab = 'settings'; render(); toast(`Connected ${email}`);
+    checkMail(true);
+  } catch (e) { alert(outlookError(e.message)); }
+}
+
+async function msAccess(acc) {
+  const c = msTokens[acc.id];
+  if (c && c.exp > Date.now()) return c.token;
+  if (!acc.refresh) throw new Error('signin');
+  let t;
+  try { t = await msToken({ grant_type: 'refresh_token', refresh_token: acc.refresh }); }
+  catch (e) { if (e.code === 'invalid_grant' || e.code === 'interaction_required') { acc.refresh = ''; throw new Error('signin'); } throw e; }
+  if (t.refresh_token) acc.refresh = t.refresh_token;
+  msTokens[acc.id] = { token: t.access_token, exp: Date.now() + ((t.expires_in || 3600) - 120) * 1e3 };
+  return t.access_token;
+}
+
+const evKey = e => `${e.date}|${e.time || ''}|${e.title.toLowerCase()}`;
+async function checkMail(manual) {
+  if (mailBusy || !S.mail.accounts.length) return;
+  if (!navigator.onLine) { if (manual) toast('You are offline'); return; }
+  mailBusy = true; S.mail.lastTry = Date.now();
+  if (manual) toast('Checking your email…');
+  const from = (S.settings.mailFrom || '').toLowerCase().split(/[,;]/).map(s => s.trim()).filter(Boolean);
+  const found = [];
+  for (const acc of S.mail.accounts) {
+    try {
+      const token = await msAccess(acc), started = new Date().toISOString();
+      const q = new URLSearchParams({ $filter: `receivedDateTime ge ${acc.since}`, $orderby: 'receivedDateTime desc', $top: '50', $select: 'id,subject,from,receivedDateTime,body' });
+      const r = await fetch('https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages?' + String(q).replace(/\+/g, '%20'), { headers: { Authorization: 'Bearer ' + token, Prefer: 'outlook.body-content-type="text"' } });
+      if (r.status === 401) { delete msTokens[acc.id]; throw new Error('expired'); }
+      if (!r.ok) throw new Error(r.status === 403 ? 'blocked' : 'graph');
+      const { value = [] } = await r.json();
+      for (const m of value.reverse()) {
+        if (S.mail.seen[m.id]) continue;
+        S.mail.seen[m.id] = Date.now();
+        const sender = `${m.from?.emailAddress?.name || ''} ${m.from?.emailAddress?.address || ''}`.toLowerCase();
+        if (from.length && !from.some(f => sender.includes(f))) continue;
+        found.push(...extractEvents(`Sent: ${m.receivedDateTime}\n${m.subject || ''}\n${m.body?.content || ''}`));
+      }
+      acc.since = started; acc.lastCheck = Date.now(); acc.error = '';
+    } catch (e) {
+      acc.error = e.message === 'signin' ? 'Signed out. Tap "Sign in again".' : e.message === 'blocked' ? 'Your school is blocking email access for RE-Mind.' : 'Could not check this account. RE-Mind will try again later.';
+    }
+  }
+  const old = Date.now() - 60 * 864e5;
+  for (const k in S.mail.seen) if (S.mail.seen[k] < old) delete S.mail.seen[k];
+  mailBusy = false;
+  // Team emails often repeat the week's schedule, so skip events already saved or found twice.
+  const have = new Set(S.tasks.filter(isEvent).map(evKey)), fresh = [];
+  for (const e of found) { const k = evKey(e) + (e.cancelled ? '|x' : ''); if (!have.has(k)) { have.add(k); fresh.push(e); } }
+  const keep = fresh.filter(e => !e.cancelled || S.tasks.some(t => isEvent(t) && t.date === e.date));
+  save(); if (tab === 'settings' && !$('#sheet').open) render();
+  if (keep.length) { mailPending = (mailPending || []).concat(keep); showMailPending(); }
+  else if (manual) toast(S.mail.accounts.some(a => a.error) ? 'Some accounts could not be checked' : 'No new events in your email');
+}
+function showMailPending() {
+  if (!mailPending || $('#sheet').open || !$('#onboard').hidden) return;
+  const list = mailPending.sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time)); mailPending = null;
+  reviewEventsSheet(list, `${list.length} new event${list.length > 1 ? 's' : ''} in your email`);
+}
+const autoMail = () => { if (S.mail.accounts.length && Date.now() - (S.mail.lastTry || 0) > 15 * 60e3) checkMail(false); };
 
 /* ---------- reminders while the app is closed ---------- */
 // The phone only runs this app's code while it is open, so the list of upcoming reminders
@@ -1280,17 +1413,24 @@ $('#onboard').addEventListener('click', e => {
 let lastDay = ymd();
 function refresh() {
   if (ymd() !== lastDay || tab === 'today') { lastDay = ymd(); if (!$('#sheet').open) render(); }
-  tick(); autoSync(); queuePushSync();
+  tick(); autoSync(); autoMail(); queuePushSync(); showMailPending();
 }
 if (!NATIVE && 'serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 if (NATIVE) {
   document.documentElement.classList.add('native');
   LN.checkPermissions().then(r => { nativePerm = r.display; if (nativePerm !== 'granted' && S.settings.notif) { S.settings.notif = false; persist(); } render(); queuePushSync(); }).catch(() => {});
 }
+if (NATIVE) window.Capacitor.Plugins.App?.addListener('appUrlOpen', ({ url }) => {
+  if (!url.startsWith('msauth.')) return;
+  window.Capacitor.Plugins.Browser?.close().catch(() => {});
+  finishOutlook(url);
+});
+if (!NATIVE && /[?&]state=/.test(location.search)) { const href = location.href; history.replaceState(null, '', location.pathname); finishOutlook(href); }
 render();
 if (!S.profile.done) startOnboarding();
 tick();
 autoSync();
+autoMail();
 queuePushSync();
 setInterval(refresh, 30e3);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
