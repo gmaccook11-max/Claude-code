@@ -397,7 +397,7 @@ const views = {
         ${S.feeds.length ? '<button class="btn block" data-act="sync">Sync now</button>' : ''}
         <button class="btn block" data-act="import-file">Import .ics file</button>
         <p class="sub" style="margin-top:10px">Calendar links carry assignments and due dates, not grades. Enter grades under School, Grades.</p></section>
-      <section class="card"><h2>Email</h2>
+      ${MS_CLIENT_ID ? '' : '<!--'}<section class="card"><h2>Email</h2>
         <p class="sub">Connect your school Outlook email and RE-Mind RE-Mind reads new emails on its own whenever the app is open, finds practices, games and events, and adds them with reminders. Add as many accounts as you like.</p>
         ${S.mail.accounts.length ? `<ul class="list" style="margin-top:8px">${S.mail.accounts.map(a => `<li class="row"><div class="body"><span class="title">${esc(a.email)}</span>
           <span class="meta ${a.error ? 'bad' : ''}">${a.error ? esc(a.error) : a.lastCheck ? 'Last checked ' + fmtDue(localInput(new Date(a.lastCheck))) : 'Not checked yet'}</span></div>
@@ -406,7 +406,7 @@ const views = {
         ${S.mail.accounts.length ? '<button class="btn block" data-act="check-mail">Check email now</button>' : ''}
         <label class="setting">Add events without asking<input type="checkbox" data-set="mailAuto" ${st.mailAuto ? 'checked' : ''}></label>
         <label class="setting">Only emails from<input data-set="mailFrom" value="${esc(st.mailFrom)}" placeholder="e.g. blast, coach"></label>
-        <p class="sub">Leave this empty to check every email. Gmail, iCloud and text messages: use "Paste an email or text" or "Scan a screenshot" on the Plan tab.</p></section>
+        <p class="sub">Leave this empty to check every email. Gmail, iCloud and text messages: use "Paste an email or text" or "Scan a screenshot" on the Plan tab.</p></section>${MS_CLIENT_ID ? '' : '-->'}
       <section class="card"><h2>Your data</h2><p class="sub">Everything is stored only on this device.</p>
         <div class="btn-row"><button class="btn" data-act="export">Export backup</button><button class="btn danger" data-act="reset">Erase everything</button></div>
         <p class="sub" style="margin-top:10px"><a href="${API}privacy.html" target="_blank" rel="noopener">Privacy policy</a></p></section>`;
